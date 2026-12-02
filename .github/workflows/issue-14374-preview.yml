@@ -3,12 +3,14 @@ name: Issue 14374 preview tests
 on:
   push:
     branches: [issue-14374-truststore-preview]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: issue-14374-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   tls-regression:
@@ -32,4 +34,8 @@ jobs:
       - name: Run targeted TLS and proxy regression tests
         run: python -m nox -s test-3.13 -- tests/unit/test_network_session.py tests/functional/test_truststore.py -v
       - name: Check native truststore against public package index
-        run: python -m pip --python .nox/test-3-13 index versions pip --use-feature=truststore-only --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+        run: |
+          python -c "import pip; from pathlib import Path; print(pip.__file__); assert Path(pip.__file__).resolve().is_relative_to(Path('src').resolve())"
+          python -m pip index versions pip --use-feature=truststore-only --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
