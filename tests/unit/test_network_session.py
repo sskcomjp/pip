@@ -687,3 +687,46 @@ class TestConnectionErrors:
             session.get(url)
         message, _ = render_diagnostic_error(e.value)
         assert message == f"Failed to connect to proxy {proxy}:443 while fetching {url}"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_system_only_does_not_add_default_bundle(
+    tmp_path: Path, cached: bool
+) -> None:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    with PipSession(
+        ssl_context=context,
+        system_certs_only=True,
+        cache=str(tmp_path) if cached else None,
+    ) as session:
+        adapter = session.get_adapter("https://example.invalid/")
+        request = requests.Request("GET", "https://example.invalid/").prepare()
+        conn = adapter.get_connection_with_tls_context(request, True)
+        adapter.cert_verify(conn, request.url, True, None)
+        assert conn.cert_reqs == "CERT_REQUIRED"
+        assert conn.ca_certs is None
+        assert conn.ca_cert_dir is None
+        assert context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_system_only_custom_bundle_has_separate_context(
+    tmp_path: Path,
+) -> None:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    with PipSession(ssl_context=context, system_certs_only=True) as session:
+        adapter = session.get_adapter("https://example.invalid/")
+        request = requests.Request("GET", "https://example.invalid/").prepare()
+        _, attrs = adapter.build_connection_pool_key_attributes(
+            request, str(tmp_path / "custom.pem")
+        )
+        assert attrs["ssl_context"] is None
+
+
+def test_system_only_feature_is_forwarded_to_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, session = TestSessionProxy._build_session(
+        monkeypatch, ["--use-feature=truststore-only", "example"]
+    )
+    with session:
+        assert session.pip_system_certs_only is True
