@@ -35,6 +35,13 @@ By default
 system certificates are used in addition to certifi to verify HTTPS connections.
 This functionality is provided through the {pypi}`truststore` package.
 
+To try using system certificates without the bundled certifi CA certificates,
+pass `--use-feature=truststore-only`. This experimental mode does not fall back
+to certifi if the system store is missing or cannot validate a certificate.
+Install or configure your system's CA certificates in that case.
+Explicit CA bundles and trusted hosts remain supported.
+This mode cannot be combined with `--use-deprecated=legacy-certs`.
+
 If you encounter a TLS/SSL error when using the `truststore` feature you should
 open an issue on the [truststore GitHub issue tracker] instead of pip's issue
 tracker. The maintainers of truststore will help diagnose and fix the issue.
