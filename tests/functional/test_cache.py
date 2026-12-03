@@ -534,7 +534,9 @@ def test_cache_purge_with_mixed_content(
 def test_cache_info_and_purge_include_system_certificate_cache(
     script: PipTestEnvironment, cache_dir: str
 ) -> None:
-    system_cache = os.path.join(cache_dir, "http-v2-system-certs-only")
+    system_cache = os.path.normcase(
+        os.path.join(cache_dir, "http-v2-system-certs-only")
+    )
     nested = os.path.join(system_cache, "a", "b")
     os.makedirs(nested)
     cached_file = os.path.join(nested, "response")

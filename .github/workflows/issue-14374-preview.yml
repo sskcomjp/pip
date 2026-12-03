@@ -36,17 +36,20 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install test runner
+        id: install-test-runner
         run: python -m pip install nox cryptography
       - name: Run targeted TLS and proxy regression tests
         run: >-
           python -m nox -s test-${{ matrix.python }} --
           tests/unit/test_network_session.py
+          tests/unit/test_options.py
           tests/functional/test_truststore.py
           tests/functional/test_proxy.py
           tests/functional/test_cache.py
           tests/functional/test_build_env.py
           -v --numprocesses 2
       - name: Check native truststore against public package index
+        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' }}
         env:
           PYTHONPATH: ${{ github.workspace }}/src
         run: |
@@ -54,6 +57,7 @@ jobs:
           python -m pip index versions pip --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
           python -m pip index versions pip --use-deprecated=legacy-mixed-certs --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
       - name: Verify real OS CA registration and trust rejection
+        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' }}
         run: python .github/scripts/issue_14374_native_ca.py
   full-regression:
     if: github.repository == 'sskcomjp/pip'
