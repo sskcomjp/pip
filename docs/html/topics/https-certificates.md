@@ -31,16 +31,27 @@ Versions of pip prior to v24.2 did not use system certificates by default.
 To use system certificates with pip v22.2 or later, you must opt-in using the `--use-feature=truststore` CLI flag.
 ```
 
-By default
-system certificates are used in addition to certifi to verify HTTPS connections.
-This functionality is provided through the {pypi}`truststore` package.
+On supported platforms, pip uses only system certificates by default to
+verify HTTPS connections. This functionality is provided through the
+{pypi}`truststore` package.
 
-To try using system certificates without the bundled certifi CA certificates,
-pass `--use-feature=truststore-only`. This experimental mode does not fall back
-to certifi if the system store is missing or cannot validate a certificate.
-Install or configure your system's CA certificates in that case.
-Explicit CA bundles and trusted hosts remain supported.
-This mode cannot be combined with `--use-deprecated=legacy-certs`.
+If the system CA store is missing or cannot verify a connection, pip does
+not retry using certifi. Install or configure your system's CA certificates
+(for example, the `ca-certificates` package on Linux), or explicitly select
+a trusted CA bundle with `--cert`. An intentionally restricted trust store
+must not be silently broadened after a verification failure.
+
+If truststore itself is unsupported on the platform, pip warns and uses
+the bundled CA certificates, preserving its previous behavior. Use
+`--use-feature=truststore-only` to require truststore support explicitly.
+
+To restore the previous combined system and certifi trust policy, use
+`--use-deprecated=legacy-mixed-certs`. This changes the set of trusted CAs;
+use it only when that policy is appropriate for your environment.
+
+Explicit CA bundles and trusted hosts remain supported. The two legacy
+certificate modes cannot be combined with each other or with
+`--use-feature=truststore-only`.
 
 If you encounter a TLS/SSL error when using the `truststore` feature you should
 open an issue on the [truststore GitHub issue tracker] instead of pip's issue
