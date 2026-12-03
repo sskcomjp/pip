@@ -109,18 +109,34 @@ class SessionCommandMixin(CommandContextMixIn):
         cache_dir = options.cache_dir
         assert not cache_dir or os.path.isabs(cache_dir)
 
-        system_certs_only = "truststore-only" in options.features_enabled
-        if system_certs_only:
-            if "legacy-certs" in options.deprecated_features_enabled:
-                raise CommandError(
-                    "--use-feature=truststore-only conflicts with "
-                    "--use-deprecated=legacy-certs"
-                )
-            ssl_context = _create_system_only_ssl_context()
-        elif "legacy-certs" not in options.deprecated_features_enabled:
+        explicit_system_only = "truststore-only" in options.features_enabled
+        legacy_modes = set(options.deprecated_features_enabled) & {
+            "legacy-certs",
+            "legacy-mixed-certs",
+        }
+        if len(legacy_modes) > 1 or (explicit_system_only and legacy_modes):
+            raise CommandError("Conflicting TLS certificate trust modes")
+        legacy_mode = next(iter(legacy_modes), None)
+        system_certs_only = False
+        if legacy_mode == "legacy-certs":
+            ssl_context = None
+        elif legacy_mode == "legacy-mixed-certs":
             ssl_context = _create_truststore_ssl_context()
         else:
-            ssl_context = None
+            try:
+                ssl_context = _create_system_only_ssl_context()
+            except CommandError:
+                if explicit_system_only:
+                    raise
+                # Preserve the existing fallback on unsupported platforms only.
+                # Never retry a failed certificate verification with another CA store.
+                logger.warning(
+                    "System certificate trust is unavailable on this platform; "
+                    "using the bundled CA certificates"
+                )
+                ssl_context = None
+            else:
+                system_certs_only = True
 
         has_custom_ca = bool(options.cert)
         if options.proxy is None and not options.no_proxy_env:
@@ -142,6 +158,8 @@ class SessionCommandMixin(CommandContextMixIn):
             use_ssl_context_for_proxy=not has_custom_ca,
             refresh_package=getattr(options, "refresh_package", set()),
         )
+
+        session.pip_legacy_cert_mode = legacy_mode
 
         # Handle custom ca-bundles from the user
         if options.cert:
