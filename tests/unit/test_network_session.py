@@ -694,9 +694,7 @@ class TestConnectionErrors:
 
 
 @pytest.mark.parametrize("cached", [False, True])
-def test_system_only_does_not_add_default_bundle(
-    tmp_path: Path, cached: bool
-) -> None:
+def test_system_only_does_not_add_default_bundle(tmp_path: Path, cached: bool) -> None:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     with PipSession(
         ssl_context=context,
@@ -731,7 +729,12 @@ def test_system_only_custom_bundle_has_separate_context(
     [
         ([], True, None, "http-v2-system-certs-only"),
         (["--use-feature=truststore-only"], True, None, "http-v2-system-certs-only"),
-        (["--use-deprecated=legacy-mixed-certs"], False, "legacy-mixed-certs", "http-v2"),
+        (
+            ["--use-deprecated=legacy-mixed-certs"],
+            False,
+            "legacy-mixed-certs",
+            "http-v2",
+        ),
         (["--use-deprecated=legacy-certs"], False, "legacy-certs", "http-v2"),
     ],
     ids=["default", "explicit-system", "mixed", "certifi-only"],
@@ -841,9 +844,7 @@ def test_system_only_tls_policy_over_loopback(
         # Simulate a system store that includes this certificate.
         trusted_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         trusted_context.load_verify_locations(server_cert)
-        with PipSession(
-            ssl_context=trusted_context, system_certs_only=True
-        ) as session:
+        with PipSession(ssl_context=trusted_context, system_certs_only=True) as session:
             session.trust_env = False
             assert session.get(url, timeout=5).status_code == 200
 
@@ -862,9 +863,12 @@ def test_native_system_only_does_not_trust_simulated_bundle(
 
     # This exercises the platform-native truststore rather than a plain
     # SSLContext. A freshly generated certificate must not be trusted.
-    with server_running(server), PipSession(
-        ssl_context=_create_system_only_ssl_context(), system_certs_only=True
-    ) as session:
+    with (
+        server_running(server),
+        PipSession(
+            ssl_context=_create_system_only_ssl_context(), system_certs_only=True
+        ) as session,
+    ):
         session.trust_env = False
         with pytest.raises(SSLVerificationError):
             session.get(f"https://localhost:{server.port}/", timeout=5)

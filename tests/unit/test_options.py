@@ -652,6 +652,7 @@ class TestReleaseControlOptions:
         # Should not raise
         cmdoptions.check_release_control_exclusive(options)
 
+
 @pytest.mark.parametrize("reuse_command", [False, True])
 def test_feature_options_do_not_leak_between_parses(
     monkeypatch: pytest.MonkeyPatch, reuse_command: bool

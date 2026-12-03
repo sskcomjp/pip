@@ -99,7 +99,9 @@ class CacheCommand(Command):
 
         http_cache_location = self._cache_dir(options, "http-v2")
         old_http_cache_location = self._cache_dir(options, "http")
-        system_http_cache_location = self._cache_dir(options, "http-v2-system-certs-only")
+        system_http_cache_location = self._cache_dir(
+            options, "http-v2-system-certs-only"
+        )
         wheels_cache_location = self._cache_dir(options, "wheels")
         http_cache_size = filesystem.format_size(
             filesystem.directory_size(http_cache_location)

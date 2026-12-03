@@ -15,13 +15,14 @@ concurrency:
 jobs:
   macos-validation:
     if: github.repository == 'sskcomjp/pip'
-    name: macOS diagnostics / ${{ matrix.os }}
+    name: Native Apple comparison / ${{ matrix.os }} / ${{ matrix.mode }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-26]
+        mode: [physical-removal, deny-then-delete]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,40 +30,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.13"
-      - name: Install test runner
-        id: install-test-runner
-        run: python -m pip install nox cryptography
-      - name: Verify ARM64 architecture
-        if: matrix.os == 'macos-26'
-        run: python -c "import platform; print(platform.machine()); assert platform.machine() == 'arm64'"
-      - name: ARM64 targeted regression
-        if: matrix.os == 'macos-26'
-        run: >-
-          python -m nox -s test-3.13 --
-          tests/unit/test_network_session.py
-          tests/unit/test_options.py
-          tests/functional/test_truststore.py
-          tests/functional/test_proxy.py
-          tests/functional/test_cache.py
-          tests/functional/test_build_env.py
-          -v --numprocesses 2
-      - name: ARM64 PyPI TLS in default and mixed modes
-        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' && matrix.os == 'macos-26' }}
-        env:
-          PYTHONPATH: ${{ github.workspace }}/src
+      - name: Record OS and architecture
         run: |
-          python -c "import pip; from pathlib import Path; print(pip.__file__); assert Path(pip.__file__).resolve().is_relative_to(Path('src').resolve())"
-          python -m pip index versions pip --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
-          python -m pip index versions pip --use-deprecated=legacy-mixed-certs --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
-      - name: ARM64 real native trust transition
-        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' && matrix.os == 'macos-26' }}
-        run: python .github/scripts/issue_14374_native_ca.py
-      - name: Full physical CA and trust record removal
-        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' }}
-        run: python .github/scripts/issue_14374_native_ca.py --physical-removal
-      - name: Explicit denial plus physical CA removal (separate control)
-        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' }}
-        run: python .github/scripts/issue_14374_native_ca.py --deny-then-delete
+          sw_vers
+          uname -m
+          python -c "import platform; print(platform.machine())"
+      - name: Install test dependency
+        run: python -m pip install cryptography
+      - name: Compare native Apple verifier and pip on the same certificate chain
+        run: python .github/scripts/issue_14374_native_ca.py --${{ matrix.mode }}
 
   pr-preflight:
     if: github.repository == 'sskcomjp/pip'

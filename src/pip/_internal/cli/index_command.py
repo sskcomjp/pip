@@ -52,9 +52,7 @@ def _create_truststore_ssl_context() -> SSLContext | None:
     return ctx
 
 
-def _create_system_only_ssl_context(
-    *, strict: bool = True
-) -> SSLContext | None:
+def _create_system_only_ssl_context(*, strict: bool = True) -> SSLContext | None:
     """Create a fresh context without loading the bundled CA certificates."""
     try:
         import ssl

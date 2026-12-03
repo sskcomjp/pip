@@ -234,6 +234,43 @@ def delete_macos_certificate(thumbprint: str) -> None:
     print("PASS: test CA absent from System.keychain", flush=True)
 
 
+def apple_verify_chain(leaf: Path, root: Path, *, label: str) -> str:
+    """Evaluate the same chain with Apple's CLI, independent of pip.
+
+    Supply the root as an untrusted chain element (-c), not a custom
+    trust anchor (-r). Use SSL server policy and the system trust store.
+    """
+    args = [
+        "/usr/bin/security", "verify-cert", "-c", str(leaf), "-c", str(root),
+        "-p", "ssl", "-n", "localhost", "-L",
+    ]
+    print(f"=== Apple native verification: {label} ===", flush=True)
+    result = subprocess.run(
+        args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    output = result.stdout + result.stderr
+    print(output, flush=True)
+    if result.returncode == 0:
+        decision = "accept"
+    elif result.returncode == 1 and (
+        "verification failed" in output.lower()
+        or "not trusted" in output.lower()
+        or "unable to build chain" in output.lower()
+        or "invalid certificate" in output.lower()
+        or "certificate chain" in output.lower()
+        or "cssmerr_tp_not_trusted" in output.lower()
+    ):
+        decision = "reject"
+    else:
+        raise RuntimeError(
+            f"Native verifier did not return a recognizable trust decision "
+            f"(exit {result.returncode}): {output}"
+        )
+    print(f"APPLE_DECISION {label}: {decision}", flush=True)
+    return decision
+
+
 def check_macos_physical_removal(
     url: str, pem: Path, der: Path, thumbprint: str, *, mode: str
 ) -> None:
@@ -241,6 +278,15 @@ def check_macos_physical_removal(
     original = macos_admin_trust(snapshot)
     if any(k.upper() == thumbprint for k in original) or macos_certificate_present(thumbprint):
         raise AssertionError("Unique test CA already present")
+    # Use DER for both certificates so the independent verifier receives exactly
+    # the same chain sent by the local TLS server.
+    leaf_der = der.with_name("leaf.cer")
+    leaf_der.write_bytes(
+        x509.load_pem_x509_certificate(der.with_name("leaf.pem").read_bytes())
+        .public_bytes(serialization.Encoding.DER)
+    )
+    if apple_verify_chain(leaf_der, der, label="unregistered") != "reject":
+        raise AssertionError("Apple baseline did not reject the unregistered CA")
 
     def remaining_settings() -> dict:
         current = macos_admin_trust(snapshot)
@@ -251,6 +297,8 @@ def check_macos_physical_removal(
     set_macos_root_trust(der, "trustRoot")
     try:
         verify_macos_root_trust(snapshot, original, thumbprint, denied=False)
+        if apple_verify_chain(leaf_der, der, label="registered") != "accept":
+            raise AssertionError("Apple baseline did not accept the registered CA")
         check("Deletion: trusted CA positive control", url, pem,
               mode="native", expected="accept")
         if mode == "physical-removal":
@@ -266,20 +314,37 @@ def check_macos_physical_removal(
             delete_macos_certificate(thumbprint)
             residual = remaining_settings()
             print(f"Admin trust record remains: {bool(residual)}", flush=True)
-            check("Deletion: TLS after physical removal, without explicit deny",
-                  url, pem, mode="native", expected="reject")
-            if residual:
-                raise AssertionError("Certificate removed, but admin trust record persists")
+            native_decision = apple_verify_chain(
+                leaf_der, der, label="after-physical-removal"
+            )
+            # Keep the diagnosis distinct from the strict physical-removal goal.
+            # Matching Apple is not a pass if the OS still trusts the CA.
+            try:
+                check("Deletion: compare pip TLS with Apple's native decision",
+                      url, pem, mode="native", expected=native_decision)
+            except subprocess.CalledProcessError:
+                print("DIAGNOSIS: pip disagrees with Apple native verification", flush=True)
+                raise
+            print(f"DIAGNOSIS: pip agrees with Apple ({native_decision}); "
+                  f"residual trust record={bool(residual)}", flush=True)
+            if residual or native_decision != "reject":
+                raise AssertionError(
+                    "Physical CA removal did not fully revoke OS trust"
+                )
             print("PASS: physical CA removal, no residual trust record, TLS rejected", flush=True)
         elif mode == "deny-then-delete":
             # Separate fallback evidence; do not conflate explicit denial with
             # successful removal of the admin trust record.
             set_macos_root_trust(der, "deny")
             verify_macos_root_trust(snapshot, original, thumbprint, denied=True)
+            if apple_verify_chain(leaf_der, der, label="explicit-deny") != "reject":
+                raise AssertionError("Apple did not honor explicit denial")
             check("Deletion fallback: explicit deny", url, pem,
                   mode="native", expected="reject")
             delete_macos_certificate(thumbprint)
             residual = remaining_settings()
+            if apple_verify_chain(leaf_der, der, label="deny-then-delete") != "reject":
+                raise AssertionError("Apple did not honor denial after physical removal")
             check("Deletion fallback: TLS after deny plus physical removal",
                   url, pem, mode="native", expected="reject")
             print(f"Residual denied admin record: {bool(residual)}", flush=True)
