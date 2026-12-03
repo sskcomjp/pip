@@ -39,5 +39,5 @@ jobs:
         run: |
           python -c "import pip; from pathlib import Path; print(pip.__file__); assert Path(pip.__file__).resolve().is_relative_to(Path('src').resolve())"
           python -m pip index versions pip --use-feature=truststore-only --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
-      - name: Verify real OS CA registration and removal
+      - name: Verify real OS CA registration and trust rejection
         run: python .github/scripts/issue_14374_native_ca.py
