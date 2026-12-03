@@ -1307,37 +1307,40 @@ ALWAYS_ENABLED_FEATURES = [
     "build-constraint",  # always on since 26.2
 ]
 
-use_new_feature: Callable[..., Option] = partial(
-    Option,
-    "--use-feature",
-    dest="features_enabled",
-    metavar="feature",
-    action="append",
-    default=[],
-    choices=[
-        "fast-deps",
-        "inprocess-build-deps",
-        "venv-isolation",
-        "truststore-only",
-    ]
-    + ALWAYS_ENABLED_FEATURES,
-    help="Enable new functionality, that may be backward incompatible.",
-)
+def use_new_feature() -> Option:
+    # Each parser needs its own list: optparse appends in place.
+    return Option(
+        "--use-feature",
+        dest="features_enabled",
+        metavar="feature",
+        action="append",
+        default=[],
+        choices=[
+            "fast-deps",
+            "inprocess-build-deps",
+            "venv-isolation",
+            "truststore-only",
+        ]
+        + ALWAYS_ENABLED_FEATURES,
+        help="Enable new functionality, that may be backward incompatible.",
+    )
 
-use_deprecated_feature: Callable[..., Option] = partial(
-    Option,
-    "--use-deprecated",
-    dest="deprecated_features_enabled",
-    metavar="feature",
-    action="append",
-    default=[],
-    choices=[
-        "legacy-resolver",
-        "legacy-certs",
-        "legacy-mixed-certs",
-    ],
-    help=("Enable deprecated functionality, that will be removed in the future."),
-)
+
+def use_deprecated_feature() -> Option:
+    return Option(
+        "--use-deprecated",
+        dest="deprecated_features_enabled",
+        metavar="feature",
+        action="append",
+        default=[],
+        choices=[
+            "legacy-resolver",
+            "legacy-certs",
+            "legacy-mixed-certs",
+        ],
+        help="Enable deprecated functionality, that will be removed in the future.",
+    )
+
 
 ##########
 # groups #
