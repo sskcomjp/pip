@@ -525,3 +525,27 @@ class TestProxyPassthrough:
 
         args = mock_call_subprocess.call_args.args[0]
         assert "--proxy" not in args
+
+
+class TestCertificatePolicyPassthrough:
+    @pytest.mark.parametrize(
+        "mode", ["legacy-certs", "legacy-mixed-certs"]
+    )
+    @mock.patch("pip._internal.build_env.installer.call_subprocess")
+    def test_install_forwards_legacy_certificate_mode(
+        self, mock_call_subprocess: mock.Mock, tmp_path: Path, mode: str
+    ) -> None:
+        session = PipSession()
+        session.pip_legacy_cert_mode = mode
+        installer = SubprocessBuildEnvironmentInstaller(
+            make_test_finder(session=session)
+        )
+        installer.install(
+            requirements=["setuptools"],
+            prefix=Prefix(str(tmp_path)),
+            kind="build dependencies",
+            for_req=None,
+        )
+        args = mock_call_subprocess.call_args.args[0]
+        assert f"--use-deprecated={mode}" in args
+        assert "--use-feature=truststore-only" not in args
