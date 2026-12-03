@@ -915,3 +915,25 @@ def test_missing_native_ca_store_fails_closed(
         with pytest.raises(SSLVerificationError):
             session.get(url, timeout=5)
         assert session.get(url, verify=server_cert, timeout=5).status_code == 200
+
+
+def test_certificate_flags_are_not_shared_between_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PIP_USE_FEATURE", raising=False)
+    monkeypatch.delenv("PIP_USE_DEPRECATED", raising=False)
+    first = create_command("download")
+    first_options, _ = first.parse_args(["--use-feature=truststore-only", "example"])
+    second = create_command("download")
+    second_options, _ = second.parse_args(
+        ["--use-deprecated=legacy-mixed-certs", "example"]
+    )
+    third = create_command("download")
+    third_options, _ = third.parse_args(["example"])
+
+    assert "truststore-only" in first_options.features_enabled
+    assert "truststore-only" not in second_options.features_enabled
+    assert "legacy-mixed-certs" in second_options.deprecated_features_enabled
+    assert "legacy-mixed-certs" not in first_options.deprecated_features_enabled
+    assert "truststore-only" not in third_options.features_enabled
+    assert "legacy-mixed-certs" not in third_options.deprecated_features_enabled
