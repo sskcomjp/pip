@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-15]
+        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-26]
         python: ["3.13"]
         include:
           - os: ubuntu-latest
@@ -35,6 +35,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python }}
+      - name: Verify ARM64 architecture
+        if: matrix.os == 'macos-26'
+        run: python -c "import platform; print(platform.machine()); assert platform.machine() == 'arm64'"
       - name: Install test runner
         id: install-test-runner
         run: python -m pip install nox cryptography

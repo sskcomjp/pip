@@ -545,8 +545,7 @@ def test_cache_info_and_purge_include_system_certificate_cache(
 
     result = script.pip("cache", "info")
     assert (
-        "Package index page cache location (system certificates only): "
-        + system_cache
+        "Package index page cache location (system certificates only): " + system_cache
     ) in result.stdout
     assert "Number of HTTP files: 1" in result.stdout
     script.pip("cache", "purge")
