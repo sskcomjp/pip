@@ -1,0 +1,1 @@
+Use system certificates through truststore by default on supported platforms, instead of combining the system store with certifi. Add ``--use-deprecated=legacy-mixed-certs`` to temporarily restore the previous combined behavior.

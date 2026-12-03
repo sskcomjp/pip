@@ -22,9 +22,11 @@ from pip._vendor.urllib3.connection import DummyConnection
 from pip._vendor.urllib3.connectionpool import HTTPSConnectionPool
 
 from pip import __version__
+from pip._internal.cli import index_command
 from pip._internal.cli.index_command import SessionCommandMixin
 from pip._internal.commands import create_command
 from pip._internal.exceptions import (
+    CommandError,
     ConnectionFailedError,
     ConnectionTimeoutError,
     DiagnosticPipError,
@@ -33,7 +35,9 @@ from pip._internal.exceptions import (
     SSLVerificationError,
 )
 from pip._internal.models.link import Link
+from pip._internal.network.cache import SafeFileCache
 from pip._internal.network.session import (
+    CacheControlAdapter,
     HTTPAdapter,
     PipSession,
     user_agent,
@@ -722,14 +726,77 @@ def test_system_only_custom_bundle_has_separate_context(
         assert attrs["ssl_context"] is None
 
 
-def test_system_only_feature_is_forwarded_to_session(
+@pytest.mark.parametrize(
+    "flags, system_only, legacy_mode, cache_name",
+    [
+        ([], True, None, "http-v2-system-certs-only"),
+        (["--use-feature=truststore-only"], True, None, "http-v2-system-certs-only"),
+        (["--use-deprecated=legacy-mixed-certs"], False, "legacy-mixed-certs", "http-v2"),
+        (["--use-deprecated=legacy-certs"], False, "legacy-certs", "http-v2"),
+    ],
+    ids=["default", "explicit-system", "mixed", "certifi-only"],
+)
+def test_certificate_mode_is_forwarded_to_session(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    flags: list[str],
+    system_only: bool,
+    legacy_mode: str | None,
+    cache_name: str,
 ) -> None:
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.delenv("PIP_USE_FEATURE", raising=False)
+    monkeypatch.delenv("PIP_USE_DEPRECATED", raising=False)
     _, session = TestSessionProxy._build_session(
-        monkeypatch, ["--use-feature=truststore-only", "example"]
+        monkeypatch, [*flags, "--cache-dir", str(tmp_path), "example"]
     )
     with session:
-        assert session.pip_system_certs_only is True
+        assert session.pip_system_certs_only is system_only
+        assert session.pip_legacy_certs_mode == legacy_mode
+        adapter = session.get_adapter("https://example.invalid/")
+        assert isinstance(adapter, CacheControlAdapter)
+        assert isinstance(adapter.cache, SafeFileCache)
+        assert Path(adapter.cache.directory) == tmp_path / cache_name
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--use-feature=truststore-only", "--use-deprecated=legacy-certs"],
+        ["--use-feature=truststore-only", "--use-deprecated=legacy-mixed-certs"],
+        ["--use-deprecated=legacy-certs", "--use-deprecated=legacy-mixed-certs"],
+    ],
+)
+def test_conflicting_certificate_modes(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.delenv("PIP_USE_FEATURE", raising=False)
+    monkeypatch.delenv("PIP_USE_DEPRECATED", raising=False)
+    with pytest.raises(CommandError, match="conflicts with"):
+        TestSessionProxy._build_session(monkeypatch, [*flags, "example"])
+
+
+def test_default_falls_back_only_if_truststore_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.delenv("PIP_USE_FEATURE", raising=False)
+    monkeypatch.delenv("PIP_USE_DEPRECATED", raising=False)
+
+    def unavailable(*, strict: bool = True) -> None:
+        if strict:
+            raise CommandError("requires a supported system trust store")
+
+    monkeypatch.setattr(index_command, "_create_system_only_ssl_context", unavailable)
+    _, session = TestSessionProxy._build_session(monkeypatch, ["example"])
+    with session:
+        assert not session.pip_system_certs_only
+        assert session.pip_legacy_certs_mode == "legacy-certs"
+    with pytest.raises(CommandError, match="requires a supported system trust store"):
+        TestSessionProxy._build_session(
+            monkeypatch, ["--use-feature=truststore-only", "example"]
+        )
 
 
 @pytest.mark.parametrize("cached", [False, True], ids=["direct", "cached"])

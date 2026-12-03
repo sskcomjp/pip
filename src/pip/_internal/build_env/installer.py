@@ -118,6 +118,8 @@ class SubprocessBuildEnvironmentInstaller:
             args.append("--no-proxy-env")
         if finder.system_certs_only:
             args.append("--use-feature=truststore-only")
+        elif finder.legacy_certs_mode is not None:
+            args.extend(["--use-deprecated", finder.legacy_certs_mode])
         for host in finder.trusted_hosts:
             args.extend(["--trusted-host", host])
         if finder.custom_cert:

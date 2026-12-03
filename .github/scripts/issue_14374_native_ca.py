@@ -247,10 +247,20 @@ def probe(url: str, expected: str, mode: str, root_pem: str) -> None:
 
     if not Path(pip.__file__).resolve().is_relative_to(REPO / "src"):
         raise RuntimeError(f"Wrong pip source: {pip.__file__}")
+    if mode in {"bundle-default", "bundle-mixed", "empty-system-default", "empty-system-mixed"}:
+        # Simulate a CA shipped with certifi but not trusted by the OS.
+        from pip._vendor import certifi, requests
+
+        certifi.where = lambda: root_pem
+        requests.adapters.DEFAULT_CA_BUNDLE_PATH = root_pem
     flags = {
-        "native": ["--use-feature=truststore-only"],
-        "explicit": ["--use-feature=truststore-only", "--cert", root_pem],
+        "native": [],
+        "explicit": ["--cert", root_pem],
         "legacy": ["--use-deprecated=legacy-certs"],
+        "bundle-default": [],
+        "bundle-mixed": ["--use-deprecated=legacy-mixed-certs"],
+        "empty-system-default": [],
+        "empty-system-mixed": ["--use-deprecated=legacy-mixed-certs"],
     }[mode]
     command = create_command("download")
     options, _ = command.parse_args(["--no-cache-dir", "--retries", "0", *flags, PACKAGE])
@@ -273,6 +283,13 @@ def probe(url: str, expected: str, mode: str, root_pem: str) -> None:
 def check(label: str, url: str, root: Path, *, mode: str, expected: str) -> None:
     print(f"=== {label} ===", flush=True)
     env = clean_env()
+    if mode.startswith("empty-system-"):
+        # Isolate OpenSSL defaults without deleting the runner's real CA store.
+        empty_file = root.with_name("empty-ca-bundle.pem")
+        empty_dir = root.with_name("empty-ca-directory")
+        empty_file.touch()
+        empty_dir.mkdir(exist_ok=True)
+        env.update(SSL_CERT_FILE=str(empty_file), SSL_CERT_DIR=str(empty_dir))
     subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--probe", url, expected, mode, str(root)],
         cwd=REPO, env=env, check=True, timeout=60,
@@ -284,7 +301,7 @@ def check(label: str, url: str, root: Path, *, mode: str, expected: str) -> None
     proc = subprocess.run(
         [
             sys.executable, "-m", "pip", "--isolated", "index", "versions", PACKAGE,
-            "--use-feature=truststore-only", "--index-url", index, "--no-cache-dir",
+            "--index-url", index, "--no-cache-dir",
             "--disable-pip-version-check", "--retries", "0", "--timeout", "8",
         ],
         cwd=REPO, env=env, capture_output=True, text=True, timeout=60,
@@ -324,6 +341,11 @@ def main() -> None:
             try:
                 check("01 Before OS CA registration", url, root, mode="native", expected="reject")
                 check("02 Explicit CA positive control", url, root, mode="explicit", expected="accept")
+                check("02a Bundled CA rejected by default", url, root, mode="bundle-default", expected="reject")
+                check("02b Mixed fallback accepts bundled CA", url, root, mode="bundle-mixed", expected="accept")
+                if sys.platform.startswith("linux"):
+                    check("02c Empty system store fails closed", url, root, mode="empty-system-default", expected="reject")
+                    check("02d Explicit mixed mode with empty store", url, root, mode="empty-system-mixed", expected="accept")
                 if sys.platform == "darwin":
                     check_macos_trust_transition(url, root, der, fingerprint)
                 else:

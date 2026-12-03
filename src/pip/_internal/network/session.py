@@ -385,6 +385,7 @@ class PipSession(requests.Session):
         self.pip_proxy: str | None = None
         self.pip_no_proxy_env = False
         self.pip_system_certs_only = system_certs_only
+        self.pip_legacy_certs_mode: str | None = None
         self.refresh_package: set[str] = refresh_package or set()
 
         # Attach our User Agent to the request
