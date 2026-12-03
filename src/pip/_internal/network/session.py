@@ -385,6 +385,7 @@ class PipSession(requests.Session):
         self.pip_proxy: str | None = None
         self.pip_no_proxy_env = False
         self.pip_system_certs_only = system_certs_only
+        self.pip_legacy_cert_mode: str | None = None
         self.refresh_package: set[str] = refresh_package or set()
 
         # Attach our User Agent to the request
@@ -602,7 +603,12 @@ class PipSession(requests.Session):
         except (requests.ConnectionError, requests.Timeout) as e:
             request = getattr(e, "request", None)
             failed_url = getattr(request, "url", None) or url
-            raise_connection_error(e, url=failed_url, timeout=kwargs["timeout"])
+            raise_connection_error(
+                e,
+                url=failed_url,
+                timeout=kwargs["timeout"],
+                system_certs_only=self.pip_system_certs_only,
+            )
         except ImportError as e:
             if "ssl" in str(e).lower():
                 # Unfortunately, if this TLS error was the result of a redirect from
