@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import plistlib
 import ssl
 import subprocess
 import sys
@@ -130,13 +131,62 @@ def remove_root(der: Path, tag: str, thumbprint: str) -> None:
     elif sys.platform == "win32":
         run("certutil.exe", "-delstore", "Root", thumbprint)
     elif sys.platform == "darwin":
-        try:
-            run("sudo", "-n", "security", "remove-trusted-cert", "-d", str(der))
-        finally:
-            run(
-                "sudo", "-n", "security", "delete-certificate", "-Z", thumbprint,
-                "/Library/Keychains/System.keychain",
-            )
+        remove_macos_root(der, thumbprint)
+
+
+def read_macos_admin_trust_settings(path: Path) -> dict:
+    # An empty admin domain can be reported as errSecNoTrustSettings.
+    if path.exists():
+        path.unlink()
+    result = subprocess.run(
+        ["sudo", "-n", "security", "trust-settings-export", "-d", str(path)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode:
+        message = result.stdout + result.stderr
+        if "no trust settings" in message.lower():
+            return {"trustVersion": 1, "trustList": {}}
+        raise RuntimeError(f"Cannot read macOS admin trust settings: {message}")
+    settings = plistlib.loads(path.read_bytes())
+    if not isinstance(settings, dict) or not isinstance(settings.get("trustList"), dict):
+        raise RuntimeError("Unexpected macOS admin trust settings format")
+    return settings
+
+
+def remove_macos_root(der: Path, thumbprint: str) -> None:
+    # remove-trusted-cert can hang on hosted runners (actions/runner-images#12116).
+    # Delete only our unique certificate by fingerprint, without changing
+    # authorization settings or touching any unrelated certificates.
+    keychain = "/Library/Keychains/System.keychain"
+    snapshot = der.with_name("admin-trust-settings.plist")
+    before = read_macos_admin_trust_settings(snapshot)
+    original = before["trustList"]
+    expected = {k: v for k, v in original.items() if k.upper() != thumbprint}
+    run("sudo", "-n", "security", "delete-certificate", "-Z", thumbprint, keychain)
+
+    after = read_macos_admin_trust_settings(snapshot)
+    remaining = after["trustList"]
+    # Some versions retain the admin trust record after deleting the keychain
+    # item. Remove just that fingerprint from a fresh export, preserving all
+    # other entries. Never suppress an import or verification failure.
+    if any(k.upper() == thumbprint for k in remaining):
+        filtered = {k: v for k, v in remaining.items() if k.upper() != thumbprint}
+        if filtered != expected:
+            raise RuntimeError("Unrelated admin trust settings changed")
+        after["trustList"] = filtered
+        snapshot.write_bytes(plistlib.dumps(after))
+        run("sudo", "-n", "security", "trust-settings-import", "-d", str(snapshot))
+        remaining = read_macos_admin_trust_settings(snapshot)["trustList"]
+    if remaining != expected:
+        raise AssertionError("Admin trust settings were not restored")
+
+    certs = subprocess.run(
+        ["security", "find-certificate", "-a", "-Z", keychain],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    if thumbprint in certs.stdout.upper():
+        raise AssertionError("Test certificate remains in System.keychain")
+    print("PASS macOS: certificate and admin trust record removed", flush=True)
 
 
 def clean_env() -> dict[str, str]:
@@ -225,7 +275,11 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="pip-native-ca-") as tmp:
         root, der, cert, key, fingerprint = make_certificates(Path(tmp), tag)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert, key)
+        # Send the root as part of the peer chain as well. This prevents a
+        # stale trust record from being hidden by a missing issuer certificate.
+        chain = Path(tmp) / "chain.pem"
+        chain.write_bytes(cert.read_bytes() + root.read_bytes())
+        context.load_cert_chain(chain, key)
         with ThreadingHTTPServer(("127.0.0.1", 0), IndexHandler) as server:
             server.socket = context.wrap_socket(server.socket, server_side=True)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
