@@ -5,12 +5,15 @@ from __future__ import annotations
 import datetime as dt
 import os
 import plistlib
+import shlex
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
+from contextlib import contextmanager
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -25,9 +28,9 @@ INDEX_PATH = f"/simple/{PACKAGE}/"
 PAGE = b'<a href="issue14374_native_probe-1.0-py3-none-any.whl">probe</a>'
 
 
-def run(*args: str) -> None:
+def run(*args: str, timeout: int = 90) -> None:
     print("+", " ".join(args), flush=True)
-    subprocess.run(args, check=True, timeout=90)
+    subprocess.run(args, check=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 def make_certificates(directory: Path, tag: str) -> tuple[Path, Path, Path, Path, str]:
@@ -115,93 +118,122 @@ def install_root(pem: Path, der: Path, tag: str) -> None:
         run("sudo", "-n", "update-ca-certificates")
     elif sys.platform == "win32":
         run("certutil.exe", "-f", "-addstore", "Root", str(der))
-    elif sys.platform == "darwin":
-        run(
-            "sudo", "-n", "security", "add-trusted-cert", "-d", "-r", "trustRoot",
-            "-k", "/Library/Keychains/System.keychain", str(der),
-        )
     else:
         raise RuntimeError(f"Unsupported platform: {sys.platform}")
 
 
-def remove_root(der: Path, tag: str, thumbprint: str) -> None:
+def remove_root(tag: str, thumbprint: str) -> None:
     if sys.platform.startswith("linux"):
         run("sudo", "-n", "rm", "-f", f"/usr/local/share/ca-certificates/{tag}.crt")
         run("sudo", "-n", "update-ca-certificates", "--fresh")
     elif sys.platform == "win32":
         run("certutil.exe", "-delstore", "Root", thumbprint)
-    elif sys.platform == "darwin":
-        remove_macos_root(der, thumbprint)
 
 
-def read_macos_admin_trust_settings(path: Path) -> dict:
-    # An empty admin domain can be reported as errSecNoTrustSettings.
-    if path.exists():
-        path.unlink()
+def macos_user_keychains() -> list[str]:
     result = subprocess.run(
-        ["sudo", "-n", "security", "trust-settings-export", "-d", str(path)],
-        capture_output=True, text=True, timeout=30,
+        ["security", "list-keychains", "-d", "user"],
+        check=True, capture_output=True, text=True, timeout=20,
+    )
+    return shlex.split(result.stdout)
+
+
+def macos_user_trust(path: Path) -> dict:
+    path.unlink(missing_ok=True)
+    result = subprocess.run(
+        ["security", "trust-settings-export", str(path)],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20,
     )
     if result.returncode:
         message = result.stdout + result.stderr
         if "no trust settings" in message.lower():
-            return {"trustVersion": 1, "trustList": {}}
-        raise RuntimeError(f"Cannot read macOS admin trust settings: {message}")
-    # The export is root-owned and may be mode 0600. Read it with sudo
-    # rather than relaxing permissions on system trust settings.
-    exported = subprocess.run(
-        ["sudo", "-n", "/bin/cat", str(path)],
-        check=True, capture_output=True, timeout=30,
-    )
-    settings = plistlib.loads(exported.stdout)
+            return {}
+        raise RuntimeError(f"Cannot export macOS user trust settings: {message}")
+    settings = plistlib.loads(path.read_bytes())
     if not isinstance(settings, dict) or not isinstance(settings.get("trustList"), dict):
-        raise RuntimeError("Unexpected macOS admin trust settings format")
-    return settings
+        raise RuntimeError("Unexpected macOS user trust settings format")
+    return settings["trustList"]
 
 
-def remove_macos_root(der: Path, thumbprint: str) -> None:
-    # remove-trusted-cert can hang on hosted runners (actions/runner-images#12116).
-    # Delete only our unique certificate by fingerprint, without changing
-    # authorization settings or touching any unrelated certificates.
-    keychain = "/Library/Keychains/System.keychain"
-    snapshot = der.with_name("admin-trust-settings.plist")
-    before = read_macos_admin_trust_settings(snapshot)
-    original = before["trustList"]
-    expected = {k: v for k, v in original.items() if k.upper() != thumbprint}
-    run("sudo", "-n", "security", "delete-certificate", "-Z", thumbprint, keychain)
-
-    after = read_macos_admin_trust_settings(snapshot)
-    remaining = after["trustList"]
-    # Some versions retain the admin trust record after deleting the keychain
-    # item. Remove just that fingerprint from a fresh export, preserving all
-    # other entries. Never suppress an import or verification failure.
-    if any(k.upper() == thumbprint for k in remaining):
-        filtered = {k: v for k, v in remaining.items() if k.upper() != thumbprint}
-        if filtered != expected:
-            raise RuntimeError("Unrelated admin trust settings changed")
-        after["trustList"] = filtered
-        # Keep the filtered import separate from the root-owned export.
-        filtered_snapshot = der.with_name("filtered-admin-trust-settings.plist")
-        with os.fdopen(
-            os.open(filtered_snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
-            "wb",
-        ) as stream:
-            stream.write(plistlib.dumps(after))
-        run(
-            "sudo", "-n", "security", "trust-settings-import", "-d",
-            str(filtered_snapshot),
+def keychain_password_command(action: str, password: str, keychain: Path) -> None:
+    # Do not print the random, disposable keychain password.
+    try:
+        result = subprocess.run(
+            ["security", action, "-p", password, str(keychain)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
         )
-        remaining = read_macos_admin_trust_settings(snapshot)["trustList"]
-    if remaining != expected:
-        raise AssertionError("Admin trust settings were not restored")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{action}: temporary keychain operation timed out") from None
+    if result.returncode:
+        raise RuntimeError(f"{action}: temporary keychain operation failed")
 
-    certs = subprocess.run(
-        ["security", "find-certificate", "-a", "-Z", keychain],
-        check=True, capture_output=True, text=True, timeout=30,
-    )
-    if thumbprint in certs.stdout.upper():
-        raise AssertionError("Test certificate remains in System.keychain")
-    print("PASS macOS: certificate and admin trust record removed", flush=True)
+
+@contextmanager
+def macos_user_root(der: Path, thumbprint: str) -> Iterator[None]:
+    # Keep the admin trust domain and authorization database untouched.
+    # User-domain trust changes may require a GUI authentication prompt.
+    # In that case fail explicitly rather than bypassing authorization.
+    keychain = der.with_name("preview-user.keychain-db")
+    snapshot = der.with_name("user-trust-settings.plist")
+    original_keychains = macos_user_keychains()
+    original_trust = macos_user_trust(snapshot)
+    password = uuid.uuid4().hex
+    created = False
+
+    try:
+        keychain_password_command("create-keychain", password, keychain)
+        created = True
+        keychain_password_command("unlock-keychain", password, keychain)
+        run("security", "list-keychains", "-d", "user", "-s",
+            str(keychain), *original_keychains, timeout=20)
+        print("Registering test CA in the macOS user trust domain", flush=True)
+        run(
+            "security", "add-trusted-cert", "-r", "trustRoot", "-p", "ssl",
+            "-k", str(keychain), str(der), timeout=30,
+        )
+        registered = macos_user_trust(snapshot)
+        if not any(k.upper() == thumbprint for k in registered):
+            raise AssertionError("Test CA is missing from the user trust domain")
+        if {k: v for k, v in registered.items() if k.upper() != thumbprint} != original_trust:
+            raise AssertionError("Unrelated user trust settings changed")
+        yield
+    finally:
+        if created or keychain.exists():
+            try:
+                current = macos_user_trust(snapshot)
+                if any(k.upper() == thumbprint for k in current):
+                    # -t removes the corresponding user trust settings as well.
+                    run(
+                        "security", "delete-certificate", "-t", "-Z", thumbprint,
+                        str(keychain), timeout=30,
+                    )
+                if macos_user_trust(snapshot) != original_trust:
+                    raise AssertionError("User trust settings were not restored")
+            finally:
+                # Restore the search list even if trust removal fails.
+                try:
+                    run(
+                        "security", "list-keychains", "-d", "user", "-s",
+                        *original_keychains, timeout=20,
+                    )
+                finally:
+                    run("security", "delete-keychain", str(keychain), timeout=20)
+            if macos_user_keychains() != original_keychains or keychain.exists():
+                raise AssertionError("Temporary keychain cleanup incomplete")
+            print("PASS macOS: original user trust and keychain search list restored", flush=True)
+
+
+@contextmanager
+def temporary_native_root(pem: Path, der: Path, tag: str, thumbprint: str) -> Iterator[None]:
+    if sys.platform == "darwin":
+        with macos_user_root(der, thumbprint):
+            yield
+    else:
+        try:
+            install_root(pem, der, tag)
+            yield
+        finally:
+            remove_root(tag, thumbprint)
 
 
 def clean_env() -> dict[str, str]:
@@ -303,12 +335,9 @@ def main() -> None:
             try:
                 check("01 Before OS CA registration", url, root, mode="native", expected="reject")
                 check("02 Explicit CA positive control", url, root, mode="explicit", expected="accept")
-                try:
-                    install_root(root, der, tag)
+                with temporary_native_root(root, der, tag, fingerprint):
                     check("03 After OS CA registration", url, root, mode="native", expected="accept")
                     check("04 Certifi-only negative control", url, root, mode="legacy", expected="reject")
-                finally:
-                    remove_root(der, tag, fingerprint)
                 check("05 After OS CA removal", url, root, mode="native", expected="reject")
             finally:
                 server.shutdown()
