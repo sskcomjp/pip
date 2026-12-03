@@ -146,7 +146,12 @@ class SessionCommandMixin(CommandContextMixIn):
             )
 
         # Do not reuse HTTP responses fetched under the mixed trust policy.
-        cache_name = "http-v2-system-certs-only" if system_certs_only else "http-v2"
+        # Keep the new namespace under http-v2 so cache info/purge still work.
+        cache_name = (
+            os.path.join("http-v2", "system-certs-only")
+            if system_certs_only
+            else "http-v2"
+        )
         session = PipSession(
             cache=os.path.join(cache_dir, cache_name) if cache_dir else None,
             retries=retries if retries is not None else options.retries,
