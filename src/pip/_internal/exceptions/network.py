@@ -132,12 +132,25 @@ class SSLMissingError(DiagnosticPipError):
 class SSLVerificationError(DiagnosticPipError):
     reference = "ssl-verification-failed"
 
-    def __init__(self, url: str, host: str, error: urllib3.exceptions.SSLError) -> None:
+    def __init__(
+        self,
+        url: str,
+        host: str,
+        error: urllib3.exceptions.SSLError,
+        *,
+        system_certs_only: bool = False,
+    ) -> None:
         message = (
             "Failed to establish a secure connection to "
             f"[magenta]{escape(host)}[/] while fetching {escape(url)}"
         )
         hint = "You may need to use --cert or check your proxy/firewall configuration"
+        if system_certs_only:
+            hint = (
+                "Check your system CA certificates (install ca-certificates if "
+                "missing), server certificate, or proxy/firewall configuration. "
+                "Use --cert to select an explicit trusted CA bundle."
+            )
         super().__init__(message=message, context=Text(str(error)), hint_stmt=hint)
 
 
