@@ -742,6 +742,10 @@ class PackageFinder:
         return self._link_collector.session.pip_system_certs_only
 
     @property
+    def legacy_cert_mode(self) -> str | None:
+        return self._link_collector.session.pip_legacy_cert_mode
+
+    @property
     def trusted_hosts(self) -> Iterable[str]:
         for host_port in self._link_collector.session.pip_trusted_origins:
             yield build_netloc(*host_port)
