@@ -147,7 +147,13 @@ def read_macos_admin_trust_settings(path: Path) -> dict:
         if "no trust settings" in message.lower():
             return {"trustVersion": 1, "trustList": {}}
         raise RuntimeError(f"Cannot read macOS admin trust settings: {message}")
-    settings = plistlib.loads(path.read_bytes())
+    # The export is root-owned and may be mode 0600. Read it with sudo
+    # rather than relaxing permissions on system trust settings.
+    exported = subprocess.run(
+        ["sudo", "-n", "/bin/cat", str(path)],
+        check=True, capture_output=True, timeout=30,
+    )
+    settings = plistlib.loads(exported.stdout)
     if not isinstance(settings, dict) or not isinstance(settings.get("trustList"), dict):
         raise RuntimeError("Unexpected macOS admin trust settings format")
     return settings
@@ -174,8 +180,17 @@ def remove_macos_root(der: Path, thumbprint: str) -> None:
         if filtered != expected:
             raise RuntimeError("Unrelated admin trust settings changed")
         after["trustList"] = filtered
-        snapshot.write_bytes(plistlib.dumps(after))
-        run("sudo", "-n", "security", "trust-settings-import", "-d", str(snapshot))
+        # Keep the filtered import separate from the root-owned export.
+        filtered_snapshot = der.with_name("filtered-admin-trust-settings.plist")
+        with os.fdopen(
+            os.open(filtered_snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+            "wb",
+        ) as stream:
+            stream.write(plistlib.dumps(after))
+        run(
+            "sudo", "-n", "security", "trust-settings-import", "-d",
+            str(filtered_snapshot),
+        )
         remaining = read_macos_admin_trust_settings(snapshot)["trustList"]
     if remaining != expected:
         raise AssertionError("Admin trust settings were not restored")
