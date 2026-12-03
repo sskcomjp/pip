@@ -260,6 +260,7 @@ def apple_verify_chain(leaf: Path, root: Path, *, label: str) -> str:
         or "invalid certificate" in output.lower()
         or "certificate chain" in output.lower()
         or "cssmerr_tp_not_trusted" in output.lower()
+        or "sectrustevaluate result: ksectrustresultdeny" in output.lower()
     ):
         decision = "reject"
     else:
