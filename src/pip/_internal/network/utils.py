@@ -156,6 +156,7 @@ def raise_connection_error(
     *,
     url: str,
     timeout: TimeoutValue,
+    system_certs_only: bool = False,
 ) -> NoReturn:
     """Raise a specific error for a given connection error, if possible.
 
@@ -177,7 +178,9 @@ def raise_connection_error(
     if isinstance(reason, urllib3.exceptions.SSLError):
         # A bare SSL error can occur during non-streamed responses, after the
         # initial connection and TLS handshake have completed.
-        raise SSLVerificationError(url, raw_hostname, reason)
+        raise SSLVerificationError(
+            url, raw_hostname, reason, system_certs_only=system_certs_only
+        )
 
     # At this point, all errors should be wrapped in MaxRetryError.
     if not isinstance(reason, urllib3.exceptions.MaxRetryError):
@@ -191,7 +194,9 @@ def raise_connection_error(
     reason = max_retry_error.reason
 
     if isinstance(reason, urllib3.exceptions.SSLError):
-        raise SSLVerificationError(url, host, reason)
+        raise SSLVerificationError(
+            url, host, reason, system_certs_only=system_certs_only
+        )
     if isinstance(reason, urllib3.exceptions.TimeoutError) and not isinstance(
         reason, urllib3.exceptions.NewConnectionError
     ):
