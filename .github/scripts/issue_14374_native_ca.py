@@ -216,6 +216,90 @@ def check_macos_trust_transition(url: str, pem: Path, der: Path, thumbprint: str
     print("Unique denied test CA remains only until disposable VM teardown", flush=True)
 
 
+def macos_certificate_present(thumbprint: str) -> bool:
+    result = subprocess.run(
+        ["security", "find-certificate", "-a", "-Z",
+         "/Library/Keychains/System.keychain"],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    return thumbprint in result.stdout.upper()
+
+
+def delete_macos_certificate(thumbprint: str) -> None:
+    if macos_certificate_present(thumbprint):
+        run("sudo", "-n", "security", "delete-certificate", "-Z", thumbprint,
+            "/Library/Keychains/System.keychain", timeout=30)
+    if macos_certificate_present(thumbprint):
+        raise AssertionError("Test CA still physically present")
+    print("PASS: test CA absent from System.keychain", flush=True)
+
+
+def check_macos_physical_removal(
+    url: str, pem: Path, der: Path, thumbprint: str, *, mode: str
+) -> None:
+    snapshot = der.with_name("admin-trust-settings.plist")
+    original = macos_admin_trust(snapshot)
+    if any(k.upper() == thumbprint for k in original) or macos_certificate_present(thumbprint):
+        raise AssertionError("Unique test CA already present")
+
+    def remaining_settings() -> dict:
+        current = macos_admin_trust(snapshot)
+        if {k: v for k, v in current.items() if k.upper() != thumbprint} != original:
+            raise AssertionError("Unrelated admin trust settings changed")
+        return {k: v for k, v in current.items() if k.upper() == thumbprint}
+
+    set_macos_root_trust(der, "trustRoot")
+    try:
+        verify_macos_root_trust(snapshot, original, thumbprint, denied=False)
+        check("Deletion: trusted CA positive control", url, pem,
+              mode="native", expected="accept")
+        if mode == "physical-removal":
+            # First try the supported admin trust removal operation. It has
+            # hung on prior hosted images. A failure is logged, not treated as
+            # success; the subsequent assertions independently check both
+            # certificate presence and whether any trust record remains.
+            try:
+                run("sudo", "-n", "security", "remove-trusted-cert",
+                    "-d", str(der), timeout=20)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+                print(f"Admin trust removal command failed: {exc}", flush=True)
+            delete_macos_certificate(thumbprint)
+            residual = remaining_settings()
+            print(f"Admin trust record remains: {bool(residual)}", flush=True)
+            check("Deletion: TLS after physical removal, without explicit deny",
+                  url, pem, mode="native", expected="reject")
+            if residual:
+                raise AssertionError("Certificate removed, but admin trust record persists")
+            print("PASS: physical CA removal, no residual trust record, TLS rejected", flush=True)
+        elif mode == "deny-then-delete":
+            # Separate fallback evidence; do not conflate explicit denial with
+            # successful removal of the admin trust record.
+            set_macos_root_trust(der, "deny")
+            verify_macos_root_trust(snapshot, original, thumbprint, denied=True)
+            check("Deletion fallback: explicit deny", url, pem,
+                  mode="native", expected="reject")
+            delete_macos_certificate(thumbprint)
+            residual = remaining_settings()
+            check("Deletion fallback: TLS after deny plus physical removal",
+                  url, pem, mode="native", expected="reject")
+            print(f"Residual denied admin record: {bool(residual)}", flush=True)
+            print("PASS: deny plus physical removal; not proof of record deletion", flush=True)
+        else:
+            raise ValueError(f"Unknown deletion mode: {mode}")
+    finally:
+        # On failure, never leave our unique root trusted. No global policy
+        # changes, no edits to unrelated CA entries, no whole-store import.
+        residual = remaining_settings()
+        if residual or macos_certificate_present(thumbprint):
+            if mode == "physical-removal":
+                set_macos_root_trust(der, "deny")
+                delete_macos_certificate(thumbprint)
+            elif macos_certificate_present(thumbprint):
+                set_macos_root_trust(der, "deny")
+                delete_macos_certificate(thumbprint)
+            remaining_settings()
+
+
 @contextmanager
 def temporary_native_root(pem: Path, der: Path, tag: str, thumbprint: str) -> Iterator[None]:
     try:
@@ -315,12 +399,12 @@ def check(label: str, url: str, root: Path, *, mode: str, expected: str) -> None
     print(f"PASS CLI: {expected}", flush=True)
 
 
-def main() -> None:
+def main(*, deletion_mode: str | None = None) -> None:
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
         or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
         or os.environ.get("GITHUB_REPOSITORY") != "sskcomjp/pip"
-        or os.environ.get("GITHUB_REF") != "refs/heads/issue-14374-truststore-preview"
+        or os.environ.get("GITHUB_REF") != "refs/heads/issue-14374-macos-diagnostics"
     ):
         raise RuntimeError("Refusing to modify trust outside the disposable preview CI runner")
 
@@ -347,7 +431,12 @@ def main() -> None:
                     check("02c Empty system store fails closed", url, root, mode="empty-system-default", expected="reject")
                     check("02d Explicit mixed mode with empty store", url, root, mode="empty-system-mixed", expected="accept")
                 if sys.platform == "darwin":
-                    check_macos_trust_transition(url, root, der, fingerprint)
+                    if deletion_mode:
+                        check_macos_physical_removal(
+                            url, root, der, fingerprint, mode=deletion_mode,
+                        )
+                    else:
+                        check_macos_trust_transition(url, root, der, fingerprint)
                 else:
                     with temporary_native_root(root, der, tag, fingerprint):
                         check("03 After OS CA registration", url, root, mode="native", expected="accept")
@@ -362,5 +451,7 @@ def main() -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--probe"]:
         probe(*sys.argv[2:])
+    elif sys.argv[1:] in (["--physical-removal"], ["--deny-then-delete"]):
+        main(deletion_mode=sys.argv[1][2:])
     else:
         main()
