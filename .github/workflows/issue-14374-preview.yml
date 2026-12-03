@@ -1,0 +1,86 @@
+name: Issue 14374 preview tests
+
+on:
+  push:
+    branches: [issue-14374-truststore-preview]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-14374-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tls-regression:
+    if: github.repository == 'sskcomjp/pip'
+    name: TLS regression / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-26]
+        python: ["3.13"]
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
+          - os: ubuntu-latest
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify ARM64 architecture
+        if: matrix.os == 'macos-26'
+        run: python -c "import platform; print(platform.machine()); assert platform.machine() == 'arm64'"
+      - name: Install test runner
+        id: install-test-runner
+        run: python -m pip install nox cryptography
+      - name: Run targeted TLS and proxy regression tests
+        run: >-
+          python -m nox -s test-${{ matrix.python }} --
+          tests/unit/test_network_session.py
+          tests/unit/test_options.py
+          tests/functional/test_truststore.py
+          tests/functional/test_proxy.py
+          tests/functional/test_cache.py
+          tests/functional/test_build_env.py
+          -v --numprocesses 2
+      - name: Check native truststore against public package index
+        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+        run: |
+          python -c "import pip; from pathlib import Path; print(pip.__file__); assert Path(pip.__file__).resolve().is_relative_to(Path('src').resolve())"
+          python -m pip index versions pip --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
+          python -m pip index versions pip --use-deprecated=legacy-mixed-certs --no-cache-dir --disable-pip-version-check --retries 1 --index-url https://pypi.org/simple/
+      - name: Verify real OS CA registration and trust rejection
+        if: ${{ !cancelled() && steps.install-test-runner.conclusion == 'success' }}
+        run: python .github/scripts/issue_14374_native_ca.py
+  full-regression:
+    if: github.repository == 'sskcomjp/pip'
+    name: Full regression / Linux / Python 3.13
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install integration test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y brz subversion
+          python -m pip install nox
+      - name: Run full unit suite
+        run: python -m nox -s test-3.13 -- tests/unit --verbose --numprocesses auto --showlocals
+      - name: Run full functional suite
+        if: ${{ !cancelled() }}
+        run: python -m nox -s test-3.13 --no-install -- tests/functional --verbose --numprocesses auto --showlocals --durations=15
